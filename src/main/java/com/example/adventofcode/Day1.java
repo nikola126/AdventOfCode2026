@@ -13,39 +13,41 @@ public class Day1 {
     @SneakyThrows
     public Day1() {
         scanner = new Scanner(file);
-        int dial = 50;
-        int countPartOne = 0;
-        int countPartTwo = 0;
+        Map<Integer, Integer> counters = new HashMap<>();
+
+        PriorityQueue<Integer> heapMax = new PriorityQueue<>(Comparator.comparingInt(counters::get));
+        PriorityQueue<Integer> heapMin = new PriorityQueue<>(Comparator.comparingInt(counters::get).reversed());
 
         while (scanner.hasNextLine()) {
-            String line = scanner.nextLine();
-            char direction = line.charAt(0);
-            int rotation = Integer.parseInt(line.substring(1));
+            Integer number = Integer.parseInt(scanner.nextLine());
+            counters.merge(number, 1, Integer::sum);
+        }
 
-            for (int i = 1; i <= rotation; i++) {
-                int currentPosition = direction == 'L' ? dial - 1 : dial + 1;
-
-                if (currentPosition == 100) {
-                    currentPosition = 0;
-                } else if (currentPosition == -1) {
-                    currentPosition = 99;
-                }
-
-                dial = currentPosition;
-
-                if (dial == 0 && i != rotation) {
-                    countPartTwo++;
-                }
+        for (Map.Entry<Integer, Integer> entry : counters.entrySet()) {
+            heapMax.offer(entry.getKey());
+            if (heapMax.size() > 3) {
+                heapMax.poll();
             }
 
-            if (dial == 0) {
-                countPartOne++;
-                countPartTwo++;
+            heapMin.offer(entry.getKey());
+            if (heapMin.size() > 3) {
+                heapMin.poll();
             }
         }
 
-        System.out.println("Day 1 Part 1: " + countPartOne);
-        System.out.println("Day 1 Part 2: " + countPartTwo);
+        int productMaxThree = 1;
+        int productMinThree = 1;
+
+        while (!heapMax.isEmpty()) {
+            productMaxThree = productMaxThree * heapMax.poll();
+        }
+
+        while (!heapMin.isEmpty()) {
+            productMinThree = productMinThree * heapMin.poll();
+        }
+
+        System.out.println("Day 1 Part 1: " + productMaxThree);
+        System.out.println("Day 1 Part 2: " + productMinThree);
     }
 
 }
