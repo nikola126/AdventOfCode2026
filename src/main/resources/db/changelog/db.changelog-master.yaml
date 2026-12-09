@@ -1,0 +1,15 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-create-stand
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/001-create-stand.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 003-create-category
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/003-create-category.sql
+            relativeToChangelogFile: true
