@@ -45,4 +45,13 @@ public class ScraperController {
         return knizhenPazar.scrapeBookUrls(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No stand with id " + id));
     }
+
+    @PostMapping("/stands/{id}/books/scrape")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public void scrapeBooks(@PathVariable long id) {
+        if (persistenceService.findStand(id).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No stand with id " + id);
+        }
+        knizhenPazar.scrapeAndSaveBooks(id);
+    }
 }

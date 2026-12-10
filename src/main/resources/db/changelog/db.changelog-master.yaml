@@ -13,3 +13,38 @@ databaseChangeLog:
         - sqlFile:
             path: changes/003-create-category.sql
             relativeToChangelogFile: true
+  - changeSet:
+      id: 004-create-book
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/004-create-book.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 005-create-book-category
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/005-create-book-category.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 006-create-feature
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/006-create-feature.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 007-create-image
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/007-create-image.sql
+            relativeToChangelogFile: true
+  - changeSet:
+      id: 008-add-book-description
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/008-add-book-description.sql
+            relativeToChangelogFile: true

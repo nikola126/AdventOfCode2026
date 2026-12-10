@@ -1,9 +1,15 @@
 package com.example.scraper.services;
 
+import com.example.scraper.dtos.Book;
 import com.example.scraper.dtos.Category;
+import com.example.scraper.dtos.Feature;
 import com.example.scraper.dtos.Stand;
+import com.example.scraper.entities.BookEntity;
 import com.example.scraper.entities.CategoryEntity;
+import com.example.scraper.entities.FeatureEntity;
+import com.example.scraper.entities.ImageEntity;
 import com.example.scraper.entities.StandEntity;
+import com.example.scraper.repositories.BookRepository;
 import com.example.scraper.repositories.CategoryRepository;
 import com.example.scraper.repositories.StandRepository;
 import lombok.RequiredArgsConstructor;
@@ -13,9 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -24,6 +33,7 @@ public class PersistenceService {
 
     private final StandRepository standRepository;
     private final CategoryRepository categoryRepository;
+    private final BookRepository bookRepository;
 
     @Transactional(readOnly = true)
     public List<StandEntity> findStands() {
@@ -124,5 +134,58 @@ public class PersistenceService {
     private Category toCategory(CategoryEntity entity) {
         String parentName = entity.getParent() == null ? null : entity.getParent().getName();
         return new Category(entity.getName(), entity.getUrl(), parentName);
+    }
+
+    @Transactional
+    public void saveBook(Book book, long standId) {
+        BookEntity entity = bookRepository.findBySiteId(book.getSiteId()).orElse(null);
+        if (entity == null) {
+            entity = new BookEntity();
+            log.info("New book: {} ({})", book.getTitle(), book.getSiteId());
+        } else {
+            log.info("Updating book: {} ({})", book.getTitle(), book.getSiteId());
+        }
+
+        entity.setSiteId(book.getSiteId());
+        entity.setStand(standRepository.getReferenceById(standId));
+        entity.setTitle(book.getTitle());
+        entity.setSubtitle(book.getSubtitle());
+        entity.setUrl(book.getUrl());
+        entity.setIsbn(book.getIsbn());
+        entity.setDescription(book.getDescription());
+        entity.setScrapedAt(OffsetDateTime.now());
+
+        entity.getFeatures().clear();
+        for (Feature feature : book.getFeatures()) {
+            FeatureEntity featureEntity = new FeatureEntity();
+            featureEntity.setBook(entity);
+            featureEntity.setName(feature.getName());
+            featureEntity.setText(feature.getText());
+            featureEntity.setUrl(feature.getUrl());
+            entity.getFeatures().add(featureEntity);
+        }
+
+        Set<String> imageUrls = new LinkedHashSet<>(book.getImageUrls());
+        entity.getImages().removeIf(image -> !imageUrls.contains(image.getUrl()));
+        Set<String> savedImageUrls = entity.getImages().stream().map(ImageEntity::getUrl).collect(Collectors.toSet());
+        for (String imageUrl : imageUrls) {
+            if (savedImageUrls.add(imageUrl)) {
+                ImageEntity imageEntity = new ImageEntity();
+                imageEntity.setBook(entity);
+                imageEntity.setUrl(imageUrl);
+                entity.getImages().add(imageEntity);
+            }
+        }
+
+        List<CategoryEntity> categories = categoryRepository.findByUrlIn(book.getCategoryUrls());
+        if (categories.size() < book.getCategoryUrls().size()) {
+            Set<String> knownUrls = categories.stream().map(CategoryEntity::getUrl).collect(Collectors.toSet());
+            List<String> unknownUrls = book.getCategoryUrls().stream().filter(url -> !knownUrls.contains(url)).toList();
+            log.warn("Unknown categories for book {} ({}): {}", book.getTitle(), book.getSiteId(), unknownUrls);
+        }
+        entity.getCategories().clear();
+        entity.getCategories().addAll(categories);
+
+        bookRepository.save(entity);
     }
 }
