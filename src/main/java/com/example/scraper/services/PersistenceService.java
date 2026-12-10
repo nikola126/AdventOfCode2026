@@ -15,6 +15,7 @@ import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 @Service
@@ -23,6 +24,16 @@ public class PersistenceService {
 
     private final StandRepository standRepository;
     private final CategoryRepository categoryRepository;
+
+    @Transactional(readOnly = true)
+    public List<StandEntity> findStands() {
+        return standRepository.findAll();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<StandEntity> findStand(long id) {
+        return standRepository.findById(id);
+    }
 
     @Transactional
     public void saveStands(List<Stand> stands) {

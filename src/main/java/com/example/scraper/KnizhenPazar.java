@@ -2,19 +2,26 @@ package com.example.scraper;
 
 import com.example.scraper.dtos.Category;
 import com.example.scraper.dtos.Stand;
+import com.example.scraper.entities.StandEntity;
 import com.example.scraper.services.PersistenceService;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Connection;
+import org.jsoup.HttpStatusException;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Slf4j
@@ -24,6 +31,8 @@ public class KnizhenPazar {
 
     private static final String STANDS_ROOT = "https://knizhen-pazar.net/stands";
     private static final String CATEGORIES_ROOT = "https://knizhen-pazar.net/published_books";
+    private static final int MAX_RETRIES = 5;
+    private static final long INITIAL_BACKOFF_MILLIS = 2_000;
 
     private final PersistenceService persistenceService;
 
@@ -36,12 +45,18 @@ public class KnizhenPazar {
 
     private String previousUrl;
 
-    public void run() {
-        List<Stand> stands = scrapeStands();
-        persistenceService.saveStands(stands);
+    @Async
+    public synchronized void scrapeAndSaveStands() {
+        persistenceService.saveStands(scrapeStands());
+    }
 
-        List<Category> categories = scrapeCategories();
-        persistenceService.saveCategories(categories);
+    @Async
+    public synchronized void scrapeAndSaveCategories() {
+        persistenceService.saveCategories(scrapeCategories());
+    }
+
+    public synchronized Optional<List<String>> scrapeBookUrls(long standId) {
+        return persistenceService.findStand(standId).map(this::scrapeBookUrls);
     }
 
     List<Stand> scrapeStands() {
@@ -104,6 +119,69 @@ public class KnizhenPazar {
         return categories;
     }
 
+    private List<String> scrapeBookUrls(StandEntity stand) {
+        String pageUrl = stand.getUrl() + "?view=table";
+        log.info("Scraping book urls of stand {} from {}", stand.getName(), pageUrl);
+
+        Set<String> bookUrls = new LinkedHashSet<>();
+        Set<String> visitedPages = new HashSet<>();
+        int pageNumber = 0;
+
+        while (pageUrl != null && visitedPages.add(pageUrl)) {
+            pageNumber++;
+            Document page = fetchWithRetry(pageUrl);
+            if (page == null) {
+                break;
+            }
+
+            Element bookTable = page.selectFirst(".table-_tbl.tbl--css");
+            if (bookTable == null) {
+                log.warn("No book table on page {} of stand {}: {}", pageNumber, stand.getName(), pageUrl);
+                break;
+            }
+
+            int pageBookCount = 0;
+            for (Element bookLink : bookTable.select(".prl__title a")) {
+                bookUrls.add(bookLink.absUrl("href"));
+                pageBookCount++;
+            }
+            log.info("Page {} of stand {}: {} books, {} in total", pageNumber, stand.getName(), pageBookCount, bookUrls.size());
+
+            pageUrl = nextPageUrl(page);
+        }
+
+        log.info("Scraped {} book urls from {} pages of stand {}, {} expected",
+                bookUrls.size(), pageNumber, stand.getName(), stand.getBookCount());
+        return List.copyOf(bookUrls);
+    }
+
+    private String nextPageUrl(Document page) {
+        // Pagination cannot be trusted, so just follow the next page link
+        Element nextPageLink = page.selectFirst("[role=navigation] .p__right a");
+        return nextPageLink == null ? null : nextPageLink.absUrl("href");
+    }
+
+    private Document fetchWithRetry(String url) {
+        long backoffMillis = INITIAL_BACKOFF_MILLIS;
+        for (int retry = 1; ; retry++) {
+            try {
+                return fetch(url);
+            } catch (Exception e) {
+                if (e instanceof HttpStatusException status && status.getStatusCode() == 404) {
+                    log.warn("Not found: {}", url);
+                    return null;
+                }
+                if (retry > MAX_RETRIES) {
+                    log.error("Giving up on {} after {} retries", url, MAX_RETRIES, e);
+                    return null;
+                }
+                log.warn("Fetching {} failed: {}. Retry {}/{} in {} s", url, e, retry, MAX_RETRIES, backoffMillis / 1000);
+                sleep(backoffMillis);
+                backoffMillis *= 4;
+            }
+        }
+    }
+
     @SneakyThrows
     private Document fetch(String url) {
         log.info("Fetching {}", url);
@@ -115,8 +193,13 @@ public class KnizhenPazar {
         Document document = request.get();
         previousUrl = url;
         log.info("Fetched {} in {} ms", url, (System.nanoTime() - start) / 1_000_000);
-        Thread.sleep(ThreadLocalRandom.current().nextLong(1500, 3501));
+        sleep(ThreadLocalRandom.current().nextLong(1500, 3501));
         return document;
+    }
+
+    @SneakyThrows
+    private void sleep(long millis) {
+        Thread.sleep(millis);
     }
 
     private Stand toStand(String nameAndBookCount, String url) {

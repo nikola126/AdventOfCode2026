@@ -24,8 +24,14 @@ One Maven module holding two unrelated programs that share the pom (Spring Boot 
 - Commit convention: `Day N Part M Complete`.
 
 ### `com.example.scraper`: knizhen-pazar.net scraper (Spring Boot + PostgreSQL + Liquibase)
-- `ScraperApplication` is a separate `@SpringBootApplication` scanning only `com.example.scraper`; it runs its `CommandLineRunner` and exits.
-- `KnizhenPazar` scrapes the site into DTOs; `services.PersistenceService` upserts them into entities (one service for all entities, not one per entity).
+- `ScraperApplication` is a separate `@SpringBootApplication` scanning only `com.example.scraper`; it starts a web server (port 8080, `@EnableAsync`) and does nothing until called.
+- `controllers.ScraperController` is a thin API over `KnizhenPazar` (plus reads via `PersistenceService`):
+  - `GET /api/stands`: stands from the DB.
+  - `POST /api/stands/scrape`, `POST /api/categories/scrape`: return `202 Accepted`; scrape and save run in the background (`@Async`), so progress and errors are only in the logs.
+  - `GET /api/stands/{id}/book-urls`: synchronous; pages through the stand (`?view=table`, following the next-page link) and returns its book URLs. Not persisted yet.
+- `KnizhenPazar` scrapes the site into DTOs and saves them through `services.PersistenceService`, which upserts them into entities (one service for all entities, not one per entity).
+- `KnizhenPazar`'s public methods are `synchronized` so overlapping API calls don't share the session/referrer or double the request rate; a second call waits for the first.
+- Every fetch sleeps 1.5–3.5 s afterwards. Book-page fetches go through `fetchWithRetry`: up to 5 retries with 2 s backoff quadrupling each time, no retry on 404; on giving up the stand's scrape stops and keeps what it has.
 - Entities:
   - `StandEntity`: a seller's stand (online bookshop) on knizhen-pazar.net, with its name, URL and number of listed books.
   - `CategoryEntity`: a book category from the site's thematic menu. Two levels: top-level categories have no URL; each child category has a URL and points at its parent via `parent_id`.
