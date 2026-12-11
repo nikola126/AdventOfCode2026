@@ -48,3 +48,10 @@ databaseChangeLog:
         - sqlFile:
             path: changes/008-add-book-description.sql
             relativeToChangelogFile: true
+  - changeSet:
+      id: 009-add-image-download
+      author: nikola
+      changes:
+        - sqlFile:
+            path: changes/009-add-image-download.sql
+            relativeToChangelogFile: true

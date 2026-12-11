@@ -5,6 +5,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.time.OffsetDateTime;
+
 @Entity
 @Table(name = "image")
 @Getter
@@ -22,4 +24,13 @@ public class ImageEntity {
 
     @Column(nullable = false, length = 1024)
     private String url;
+
+    @Column(length = 64)
+    private String sha256;
+
+    @Column(name = "content_type", length = 100)
+    private String contentType;
+
+    @Column(name = "downloaded_at")
+    private OffsetDateTime downloadedAt;
 }

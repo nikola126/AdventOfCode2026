@@ -7,17 +7,23 @@ import com.example.scraper.dtos.Stand;
 import com.example.scraper.entities.BookEntity;
 import com.example.scraper.entities.CategoryEntity;
 import com.example.scraper.entities.FeatureEntity;
+import com.example.scraper.entities.ImageDataEntity;
 import com.example.scraper.entities.ImageEntity;
 import com.example.scraper.entities.StandEntity;
 import com.example.scraper.repositories.BookRepository;
 import com.example.scraper.repositories.CategoryRepository;
+import com.example.scraper.repositories.FeatureRepository;
+import com.example.scraper.repositories.ImageDataRepository;
+import com.example.scraper.repositories.ImageRepository;
 import com.example.scraper.repositories.StandRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,6 +40,9 @@ public class PersistenceService {
     private final StandRepository standRepository;
     private final CategoryRepository categoryRepository;
     private final BookRepository bookRepository;
+    private final FeatureRepository featureRepository;
+    private final ImageRepository imageRepository;
+    private final ImageDataRepository imageDataRepository;
 
     @Transactional(readOnly = true)
     public List<StandEntity> findStands() {
@@ -187,5 +196,72 @@ public class PersistenceService {
         entity.getCategories().addAll(categories);
 
         bookRepository.save(entity);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<CategoryEntity> findCategory(long id) {
+        return categoryRepository.findById(id);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> findBookIdsOfStand(long standId) {
+        return bookRepository.findIdsOfStand(standId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> findBookIdsOfCategory(long categoryId) {
+        return bookRepository.findIdsOfCategory(categoryId);
+    }
+
+    @Transactional(readOnly = true)
+    public ExportBatch findExportBatch(List<Long> bookIds) {
+        List<BookEntity> books = bookRepository.findWithStandAndCategories(bookIds);
+
+        Map<Long, List<FeatureEntity>> featuresByBookId = new HashMap<>();
+        for (FeatureEntity feature : featureRepository.findOfBooks(bookIds)) {
+            Long bookId = feature.getBook().getId();
+            if (!featuresByBookId.containsKey(bookId)) {
+                featuresByBookId.put(bookId, new ArrayList<>());
+            }
+            featuresByBookId.get(bookId).add(feature);
+        }
+
+        Map<Long, List<ImageEntity>> imagesByBookId = new HashMap<>();
+        for (ImageEntity image : imageRepository.findOfBooks(bookIds)) {
+            Long bookId = image.getBook().getId();
+            if (!imagesByBookId.containsKey(bookId)) {
+                imagesByBookId.put(bookId, new ArrayList<>());
+            }
+            imagesByBookId.get(bookId).add(image);
+        }
+
+        return new ExportBatch(books, featuresByBookId, imagesByBookId);
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] findImageData(long imageId) {
+        Optional<ImageDataEntity> imageData = imageDataRepository.findById(imageId);
+        if (imageData.isEmpty()) {
+            return null;
+        }
+        return imageData.get().getData();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ImageEntity> findImagesToDownload(String bookSiteId) {
+        return imageRepository.findNotDownloaded(bookSiteId);
+    }
+
+    @Transactional
+    public void saveImageData(long imageId, byte[] data, String contentType) {
+        ImageEntity image = imageRepository.findById(imageId).orElseThrow();
+        image.setSha256(DigestUtils.sha256Hex(data));
+        image.setContentType(contentType);
+        image.setDownloadedAt(OffsetDateTime.now());
+
+        ImageDataEntity imageData = new ImageDataEntity();
+        imageData.setImage(image);
+        imageData.setData(data);
+        imageDataRepository.save(imageData);
     }
 }

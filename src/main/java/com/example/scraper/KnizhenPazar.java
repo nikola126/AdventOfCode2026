@@ -4,14 +4,14 @@ import com.example.scraper.dtos.Book;
 import com.example.scraper.dtos.Category;
 import com.example.scraper.dtos.Feature;
 import com.example.scraper.dtos.Stand;
+import com.example.scraper.entities.ImageEntity;
 import com.example.scraper.entities.StandEntity;
 import com.example.scraper.services.PersistenceService;
 import lombok.RequiredArgsConstructor;
-import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.time.DurationFormatUtils;
 import org.jsoup.Connection;
-import org.jsoup.HttpStatusException;
-import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
@@ -26,7 +26,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -38,23 +37,11 @@ public class KnizhenPazar {
 
     private static final String STANDS_ROOT = "https://knizhen-pazar.net/stands";
     private static final String CATEGORIES_ROOT = "https://knizhen-pazar.net/published_books";
-    private static final int MAX_RETRIES = 5;
-    private static final long INITIAL_BACKOFF_MILLIS = 2_000;
-    private static final long MIN_SLEEP_MILLIS = 1_000;
-    private static final long MAX_SLEEP_MILLIS = 3_500;
-    private static final long BOOK_MAX_SLEEP_MILLIS = 2_000;
     private static final Pattern PRODUCT_ID = Pattern.compile("[?&]product_id=([^&#]+)");
+    private static final Pattern IMAGE_SIZE = Pattern.compile("[?&]size=(\\d+)");
 
     private final PersistenceService persistenceService;
-
-    private final Connection session = Jsoup.newSession()
-            .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
-            .header("Accept-Language", "bg-BG,bg;q=0.9,en-US;q=0.8,en;q=0.7")
-            .header("Upgrade-Insecure-Requests", "1")
-            .timeout(30_000);
-
-    private String previousUrl;
+    private final Fetcher fetcher;
 
     @Async
     public synchronized void scrapeAndSaveStands() {
@@ -71,12 +58,15 @@ public class KnizhenPazar {
     }
 
     @Async
-    public synchronized void scrapeAndSaveBooks(long standId) {
-        persistenceService.findStand(standId).ifPresent(this::scrapeAndSaveBooks);
+    public synchronized void scrapeAndSaveBooks(long standId, boolean downloadImages) {
+        Optional<StandEntity> stand = persistenceService.findStand(standId);
+        if (stand.isPresent()) {
+            scrapeAndSaveBooks(stand.get(), downloadImages);
+        }
     }
 
     List<Stand> scrapeStands() {
-        Document scrapeRoot = fetch(STANDS_ROOT);
+        Document scrapeRoot = fetcher.fetch(STANDS_ROOT);
         Element tabsElement = scrapeRoot.getElementsByClass("tabs-_t t--classic").first();
         Elements sections = tabsElement.getElementsByTag("section");
         log.info("Found {} sections on {}", sections.size(), STANDS_ROOT);
@@ -91,7 +81,7 @@ public class KnizhenPazar {
             for (Element link : links) {
                 String url = link.absUrl("href");
                 String nameAndBookCount = link.ownText().trim(); // Книжна вселена (48 398)
-                standList.add(toStand(nameAndBookCount, url));
+                standList.add(Stand.fromLinkText(nameAndBookCount, url));
             }
         }
 
@@ -102,7 +92,7 @@ public class KnizhenPazar {
     List<Category> scrapeCategories() {
         List<Category> categories = new ArrayList<>();
 
-        Document document = fetch(CATEGORIES_ROOT);
+        Document document = fetcher.fetch(CATEGORIES_ROOT);
         Element menuFixed = document.getElementById("js_menu_fixed");
 
         Element fixedOl = menuFixed.getElementsByTag("ol").first();
@@ -136,7 +126,7 @@ public class KnizhenPazar {
     }
 
     Book scrapeBook(String bookUrl) {
-        Document page = fetchWithRetry(bookUrl, MIN_SLEEP_MILLIS, BOOK_MAX_SLEEP_MILLIS);
+        Document page = fetcher.fetchWithRetry(bookUrl, FetchType.BOOK);
         if (page == null) {
             log.error("Could not fetch book {}", bookUrl);
             return null;
@@ -243,7 +233,7 @@ public class KnizhenPazar {
         return text.isEmpty() ? null : text;
     }
 
-    private void scrapeAndSaveBooks(StandEntity stand) {
+    private void scrapeAndSaveBooks(StandEntity stand, boolean downloadImages) {
         StopWatch stopWatch = new StopWatch();
 
         stopWatch.start();
@@ -253,22 +243,59 @@ public class KnizhenPazar {
 
         stopWatch.start();
         int savedCount = 0;
+        int imageCount = 0;
         for (int i = 0; i < bookUrls.size(); i++) {
             log.info("Book {}/{} of stand {}", i + 1, bookUrls.size(), stand.getName());
             Book book = scrapeBook(bookUrls.get(i));
             if (book != null) {
                 persistenceService.saveBook(book, stand.getId());
                 savedCount++;
+                if (downloadImages) {
+                    imageCount += downloadImages(book);
+                }
             }
         }
         stopWatch.stop();
         Duration totalElapsed = Duration.ofNanos(stopWatch.getTotalTimeNanos());
 
-        log.info("Saved {} of {} books of stand {}, {} failed, in {} min ({} min collecting urls)", savedCount, bookUrls.size(), stand.getName(), bookUrls.size() - savedCount, toMinutesRoundedUp(totalElapsed), toMinutesRoundedUp(urlsElapsed));
+        int failedCount = bookUrls.size() - savedCount;
+        String totalTime = toWords(totalElapsed);
+        String urlsTime = toWords(urlsElapsed);
+        log.info("Saved {} of {} books of stand {}, {} failed, {} images downloaded, in {} ({} collecting urls)", savedCount, bookUrls.size(), stand.getName(), failedCount, imageCount, totalTime, urlsTime);
     }
 
-    private static long toMinutesRoundedUp(Duration duration) {
-        return Math.ceilDiv(duration.toNanos(), Duration.ofMinutes(1).toNanos());
+    private int downloadImages(Book book) {
+        int downloadedCount = 0;
+        for (ImageEntity image : persistenceService.findImagesToDownload(book.getSiteId())) {
+            String imageUrl = image.getUrl();
+            Connection.Response response = fetcher.downloadWithRetry(imageUrl, book.getUrl());
+            if (response == null) {
+                log.error("Could not download image {}", imageUrl);
+                continue;
+            }
+
+            String contentType = response.contentType();
+            byte[] bytes = response.bodyAsBytes();
+            if (contentType == null || !contentType.startsWith("image/") || bytes.length == 0) {
+                log.error("Not an image: {} ({}, {} bytes)", imageUrl, contentType, bytes.length);
+                continue;
+            }
+
+            Matcher sizeMatcher = IMAGE_SIZE.matcher(imageUrl);
+            if (sizeMatcher.find() && Long.parseLong(sizeMatcher.group(1)) != bytes.length) {
+                log.warn("Image {} has {} bytes, its url says {}", imageUrl, bytes.length, sizeMatcher.group(1));
+            }
+
+            persistenceService.saveImageData(image.getId(), bytes, contentType);
+            String size = FileUtils.byteCountToDisplaySize(bytes.length);
+            log.info("Saved image {}: {}", imageUrl, size);
+            downloadedCount++;
+        }
+        return downloadedCount;
+    }
+
+    private static String toWords(Duration duration) {
+        return DurationFormatUtils.formatDurationWords(duration.toMillis(), true, true);
     }
 
     private List<String> scrapeBookUrls(StandEntity stand) {
@@ -281,7 +308,7 @@ public class KnizhenPazar {
 
         while (pageUrl != null && visitedPages.add(pageUrl)) {
             pageNumber++;
-            Document page = fetchWithRetry(pageUrl);
+            Document page = fetcher.fetchWithRetry(pageUrl);
             if (page == null) {
                 break;
             }
@@ -319,62 +346,4 @@ public class KnizhenPazar {
         return nextPageLink == null ? null : nextPageLink.absUrl("href");
     }
 
-    private Document fetchWithRetry(String url) {
-        return fetchWithRetry(url, MIN_SLEEP_MILLIS, MAX_SLEEP_MILLIS);
-    }
-
-    private Document fetchWithRetry(String url, long minSleepMillis, long maxSleepMillis) {
-        long backoffMillis = INITIAL_BACKOFF_MILLIS;
-        for (int retry = 1; ; retry++) {
-            try {
-                return fetch(url, minSleepMillis, maxSleepMillis);
-            } catch (Exception e) {
-                if (e instanceof HttpStatusException status && status.getStatusCode() == 404) {
-                    log.warn("Not found: {}", url);
-                    return null;
-                }
-                if (retry > MAX_RETRIES) {
-                    log.error("Giving up on {} after {} retries", url, MAX_RETRIES, e);
-                    return null;
-                }
-                log.warn("Fetching {} failed: {}. Retry {}/{} in {} s", url, e, retry, MAX_RETRIES, backoffMillis / 1000);
-                sleep(backoffMillis);
-                backoffMillis *= 4;
-            }
-        }
-    }
-
-    private Document fetch(String url) {
-        return fetch(url, MIN_SLEEP_MILLIS, MAX_SLEEP_MILLIS);
-    }
-
-    @SneakyThrows
-    private Document fetch(String url, long minSleepMillis, long maxSleepMillis) {
-        long start = System.nanoTime();
-        Connection request = session.newRequest(url);
-        if (previousUrl != null) {
-            request.referrer(previousUrl);
-        }
-        Document document = request.get();
-        previousUrl = url;
-        log.info("Fetched {} in {} ms", url, Duration.ofNanos(System.nanoTime() - start).toMillis());
-        sleep(ThreadLocalRandom.current().nextLong(minSleepMillis, maxSleepMillis + 1));
-        return document;
-    }
-
-    @SneakyThrows
-    private void sleep(long millis) {
-        Thread.sleep(millis);
-    }
-
-    private Stand toStand(String nameAndBookCount, String url) {
-        int open = nameAndBookCount.lastIndexOf('(');
-        if (open < 0) {
-            return new Stand(nameAndBookCount, url, null);
-        }
-        String name = nameAndBookCount.substring(0, open).trim();
-        String digits = nameAndBookCount.substring(open).replaceAll("\\D", "");
-        Integer bookCount = digits.isEmpty() ? null : Integer.valueOf(digits);
-        return new Stand(name, url, bookCount);
-    }
 }

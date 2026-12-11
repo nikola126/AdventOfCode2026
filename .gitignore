@@ -28,5 +28,8 @@ replay_pid*
 # Advent of Code puzzle inputs (not to be shared)
 src/main/resources/day*.txt
 
+# Scraper exports (not to be shared)
+/exports/
+
 # Local-only Spring config with credentials (not to be shared)
 src/main/resources/application-local.properties
